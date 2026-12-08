@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>ME 1900 live answers</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="gate" id="gate">
+  <h1>Instructor board</h1>
+  <p class="muted" id="gateText">Loading…</p>
+  <form id="gateForm" hidden>
+    <label for="pass">Passcode</label>
+    <input id="pass" type="password" minlength="8" maxlength="64" required>
+    <button id="gateButton">Open board</button>
+    <p id="gateError" role="alert"></p>
+  </form>
+</main>
+<div class="board" id="board" hidden>
+  <aside class="side">
+    <strong>Scan to answer</strong>
+    <img src="qr.svg" alt="QR code for the student feedback page">
+    <p class="url" id="url"></p>
+    <p class="muted" id="live" role="status"></p>
+    <button id="copy">Copy all for email</button>
+    <button id="download" class="plain">Download as text</button>
+  </aside>
+  <main class="main">
+    <nav class="tabs" id="tabs" aria-label="Questions"></nav>
+    <h1 id="question"></h1>
+    <p class="muted" id="empty">No answers yet.</p>
+    <ul class="answers" id="answers"></ul>
+  </main>
+</div>
+<script src="shared.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let passcode = sessionStorage.getItem("passcode") || "";
+let rows = [], current = 1, claimed = true;
+
+$("url").textContent = new URL(".", location.href).href.replace("https://", "");
+
+const tabs = QUESTIONS.map((_, i) => {
+  const b = el("button", { onclick: () => { current = i + 1; render(); } });
+  $("tabs").append(b);
+  return b;
+});
+
+function render() {
+  tabs.forEach((b, i) => {
+    const count = rows.filter(r => r.question === i + 1).length;
+    b.textContent = `Q${i + 1} (${count})`;
+    b.setAttribute("aria-pressed", current === i + 1);
+  });
+  $("question").textContent = QUESTIONS[current - 1];
+  const mine = rows.filter(r => r.question === current);
+  $("empty").hidden = mine.length > 0;
+  $("answers").replaceChildren(...mine.map(r => el("li", {},
+    el("span", { textContent: r.answer }),
+    el("button", { className: "plain", textContent: "Hide", onclick: () => hide(r) }))));
+}
+
+async function hide(row) {
+  if (!confirm("Hide this answer from the board and the export?")) return;
+  try {
+    await rpc("hide_answer", { passcode, answer_id: row.id });
+    rows = rows.filter(r => r.id !== row.id);
+    render();
+  } catch { alert("Couldn’t hide that answer. Try again."); }
+}
+
+async function load() {
+  const next = await rpc("read_board", { passcode });
+  if (JSON.stringify(next) !== JSON.stringify(rows)) { rows = next; render(); }
+  $("live").textContent = `Live: ${rows.length} answer${rows.length === 1 ? "" : "s"}`;
+}
+
+async function poll() {
+  try { await load(); } catch { $("live").textContent = "Reconnecting…"; }
+  setTimeout(poll, 3000);
+}
+
+async function open() {
+  await load();
+  sessionStorage.setItem("passcode", passcode);
+  $("gate").hidden = true;
+  $("board").hidden = false;
+  render();
+  setTimeout(poll, 3000);
+}
+
+$("gateForm").onsubmit = async e => {
+  e.preventDefault();
+  $("gateButton").disabled = true;
+  $("gateError").textContent = "";
+  passcode = $("pass").value;
+  try {
+    if (!claimed) {
+      const won = await rpc("claim_board", { passcode });
+      claimed = true;
+      if (!won) throw new Error("Someone already set a passcode for this board.");
+    }
+    await open();
+  } catch (err) {
+    $("gateError").textContent = err.code === "28000" ? "That passcode isn’t right." : err.message;
+  }
+  $("gateButton").disabled = false;
+};
+
+function exportText() {
+  return "ME 1900: Letter to a Future MELT, student feedback\n\n" + QUESTIONS.map((q, i) => {
+    const mine = rows.filter(r => r.question === i + 1);
+    return `${i + 1}. ${q}\n` + (mine.map(r => "- " + r.answer.replace(/\n/g, "\n  ")).join("\n") || "(no answers)");
+  }).join("\n\n") + "\n";
+}
+$("copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(exportText());
+    $("copy").textContent = "Copied";
+  } catch { $("copy").textContent = "Copy failed, use Download"; }
+  setTimeout(() => $("copy").textContent = "Copy all for email", 2500);
+};
+$("download").onclick = () => {
+  const url = URL.createObjectURL(new Blob([exportText()], { type: "text/plain" }));
+  el("a", { href: url, download: "me1900-feedback.txt" }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+(async () => {
+  if (passcode) { try { return await open(); } catch {} }
+  try {
+    claimed = await rpc("board_claimed");
+    $("gateText").textContent = claimed ? "Enter your passcode to see answers."
+      : "First visit: choose a passcode (at least 8 characters). You’ll use it to open this board on any device.";
+    $("gateButton").textContent = claimed ? "Open board" : "Set passcode and open";
+    $("gateForm").hidden = false;
+  } catch { $("gateText").textContent = "Can’t reach the server. Check your connection and refresh."; }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>ME 1900 feedback</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="form">
+  <h1>ME 1900 semester feedback</h1>
+  <p class="muted">We don’t ask for your name. Skip any question, and send as many times as you like. Good and bad feedback both help plan future semesters. Your answers may be shown to the class and will be shared with the MELTs co-coordinators.</p>
+  <div id="questions"></div>
+</main>
+<div class="bar"><div>
+  <p id="status" role="status" hidden></p>
+  <button id="send" disabled>Send my answers</button>
+</div></div>
+<script src="shared.js"></script>
+<script>
+// Drafts stay on this phone until they are sent, so a dropped connection or refresh loses nothing.
+let drafts = {};
+try { drafts = JSON.parse(localStorage.getItem("drafts")) || {}; } catch {}
+const save = () => { try { localStorage.setItem("drafts", JSON.stringify(drafts)); } catch {} };
+const newId = () => crypto.randomUUID ? crypto.randomUUID()
+  : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c =>
+      (+c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> +c / 4).toString(16));
+
+const send = document.getElementById("send");
+const status = document.getElementById("status");
+const say = text => { status.textContent = text; status.hidden = !text; };
+const ready = () => Object.entries(drafts).filter(([, d]) => d.text.trim());
+let sending = false;
+function refresh() {
+  const n = ready().length;
+  send.disabled = sending || !n;
+  send.textContent = sending ? "Sending…" : n ? `Send ${n} answer${n > 1 ? "s" : ""}` : "Send my answers";
+}
+
+const boxes = QUESTIONS.map((text, i) => {
+  const n = i + 1;
+  const root = document.getElementById("questions");
+  if (SECTIONS[i]) root.append(el("h2", { textContent: SECTIONS[i] }));
+  const box = el("textarea", { id: "q" + n, maxLength: 2000, value: drafts[n]?.text || "" });
+  box.oninput = () => {
+    // A changed answer gets a new id; an unchanged retry keeps its id and can't be saved twice.
+    drafts[n] = { id: newId(), text: box.value };
+    save(); say(""); refresh();
+  };
+  root.append(el("div", { className: "q" }, el("label", { htmlFor: "q" + n, textContent: `${n}. ${text}` }), box));
+  return box;
+});
+
+send.onclick = async () => {
+  const batch = ready();
+  sending = true; say(""); refresh();
+  boxes.forEach(b => b.readOnly = true);
+  try {
+    await rpc("submit_answers", { items: batch.map(([q, d]) => ({ id: d.id, question: +q, answer: d.text })) });
+    for (const [q, d] of batch) {
+      const box = boxes[q - 1];
+      box.value = "";
+      delete drafts[q];
+      box.parentNode.append(el("p", { className: "sent" }, el("b", { textContent: "Sent" }), "\n" + d.text.trim()));
+    }
+    save();
+    say("Sent. Thank you! You can add more any time.");
+  } catch {
+    say("That didn’t send. Your answers are saved on this phone. Check your connection and try again.");
+  }
+  boxes.forEach(b => b.readOnly = false);
+  sending = false; refresh();
+};
+refresh();
+</script>
+</body>
+</html>
